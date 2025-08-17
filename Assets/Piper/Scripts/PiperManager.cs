@@ -2,29 +2,29 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
-using Unity.Sentis;
+using Unity.InferenceEngine;
 using UnityEngine;
 
 namespace Piper
 {
     public class PiperManager : MonoBehaviour
     {
-        public BackendType backend = BackendType.GPUCompute;
-        public ModelAsset model;
+        public Unity.InferenceEngine.BackendType backend = Unity.InferenceEngine.BackendType.GPUCompute;
+        public Unity.InferenceEngine.ModelAsset model;
 
         public string voice = "en-us";
         public int sampleRate = 22050;
 
-        private Model _runtimeModel;
-        private IWorker _worker;
+        private Unity.InferenceEngine.Model _runtimeModel;
+        private Unity.InferenceEngine.Worker _worker;
 
         private void Awake()
         {
             var espeakPath = Path.Combine(Application.streamingAssetsPath, "espeak-ng-data");
             PiperWrapper.InitPiper(espeakPath);
 
-            _runtimeModel = ModelLoader.Load(model);
-            _worker = WorkerFactory.CreateWorker(backend, _runtimeModel);
+            _runtimeModel = Unity.InferenceEngine.ModelLoader.Load(model);
+            _worker = new Unity.InferenceEngine.Worker(_runtimeModel, backend);
         }
 
         public async Task<AudioClip> TextToSpeech(string text)
@@ -39,9 +39,9 @@ namespace Piper
             Debug.Log("Starting Piper inference...");
             sw.Restart();
 
-            var inputLengthsShape = new TensorShape(1);
-            var scalesShape = new TensorShape(3);
-            using var scalesTensor = new TensorFloat(scalesShape, new float[] { 0.667f, 1f, 0.8f });
+            var inputLengthsShape = new Unity.InferenceEngine.TensorShape(1);
+            var scalesShape = new Unity.InferenceEngine.TensorShape(3);
+            using var scalesTensor = new Unity.InferenceEngine.Tensor<float>(scalesShape, new float[] { 0.667f, 1f, 0.8f });
 
             var audioBuffer = new List<float>();
             for (int i = 0; i < phonemes.Sentences.Length; i++) 
@@ -49,21 +49,23 @@ namespace Piper
                 var sentence = phonemes.Sentences[i];
 
                 var inputPhonemes = sentence.PhonemesIds;
-                var inputShape = new TensorShape(1, inputPhonemes.Length);
-                using var inputTensor = new TensorInt(inputShape, inputPhonemes);
-                using var inputLengthsTensor = new TensorInt(inputLengthsShape, new int[] { inputPhonemes.Length });
+                var inputShape = new Unity.InferenceEngine.TensorShape(1, inputPhonemes.Length);
+                using var inputTensor = new Unity.InferenceEngine.Tensor<int>(inputShape, inputPhonemes);
+                using var inputLengthsTensor = new Unity.InferenceEngine.Tensor<int>(inputLengthsShape, new int[] { inputPhonemes.Length });
 
-                var input = new Dictionary<string, Tensor>();
-                input.Add("input", inputTensor);
-                input.Add("input_lengths", inputLengthsTensor);
-                input.Add("scales", scalesTensor);
+                // Set inputs using the correct API
+                _worker.SetInput("input", inputTensor);
+                _worker.SetInput("input_lengths", inputLengthsTensor);
+                _worker.SetInput("scales", scalesTensor);
 
-                _worker.Execute(input);
+                // Schedule the work
+                _worker.Schedule();
 
-                using var outputTensor = _worker.PeekOutput() as TensorFloat;
-                await outputTensor.MakeReadableAsync();
-
-                var output = outputTensor.ToReadOnlyArray();
+                // Get output using correct async API
+                using var outputTensor = _worker.PeekOutput() as Unity.InferenceEngine.Tensor<float>;
+                using var cpuCopyTensor = await outputTensor.ReadbackAndCloneAsync();
+                var output = cpuCopyTensor.DownloadToArray();
+                
                 audioBuffer.AddRange(output);
             }
 
@@ -82,7 +84,7 @@ namespace Piper
         private void OnDestroy()
         {
             PiperWrapper.FreePiper();
-            _worker.Dispose();
+            _worker?.Dispose();
         }
     }
 }
